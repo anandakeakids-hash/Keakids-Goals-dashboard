@@ -1,5 +1,8 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { exportDayWiseSchoolVisitReport } from './utils/exportExcel';
+import { supabase } from './supabaseClient';
+
+const CLOUD_DOC_ID = 'main';
 
 const INITIAL_GOALS = [
   { id: 'GOAL-01', title: 'Human Resource Recruitment', expectedResult: 'Hire and onboard the required employee', finalDeadline: '2026-12-01', status: 'In Progress' },
@@ -55,13 +58,27 @@ const INITIAL_FUNDS = [
   { id: 'F-01', date: '2026-11-15', source: 'Management Operational Fund', category: 'Management Fund', amount: 45000, notes: 'Initial operational budget from Management' }
 ];
 
+const safeParse = (key, fallback) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [goals, setGoals] = useState(() => JSON.parse(localStorage.getItem('kea_goals_v4')) || INITIAL_GOALS);
-  const [tasks, setTasks] = useState(() => JSON.parse(localStorage.getItem('kea_tasks_v4')) || INITIAL_TASKS);
-  const [dailyLogs, setDailyLogs] = useState(() => JSON.parse(localStorage.getItem('kea_logs_v4')) || INITIAL_LOGS);
-  const [funds, setFunds] = useState(() => JSON.parse(localStorage.getItem('kea_funds_v4')) || INITIAL_FUNDS);
-  const [remarksByTask, setRemarksByTask] = useState(() => JSON.parse(localStorage.getItem('kea_remarks_v1')) || {});
+  const [goals, setGoals] = useState(() => safeParse('kea_goals_v4', INITIAL_GOALS));
+  const [tasks, setTasks] = useState(() => safeParse('kea_tasks_v4', INITIAL_TASKS));
+  const [dailyLogs, setDailyLogs] = useState(() => safeParse('kea_logs_v4', INITIAL_LOGS));
+  const [funds, setFunds] = useState(() => safeParse('kea_funds_v4', INITIAL_FUNDS));
+  const [remarksByTask, setRemarksByTask] = useState(() => safeParse('kea_remarks_v1', {}));
+
+  // Cloud Sync state
+  const [syncStatus, setSyncStatus] = useState('local'); // 'local' | 'loading' | 'synced' | 'saving' | 'error'
+  const hasLoadedCloudRef = useRef(false);
+  const saveTimerRef = useRef(null);
 
   // Filters
   const [filterGoal, setFilterGoal] = useState('All');
@@ -80,12 +97,91 @@ export default function App() {
   const [newTask, setNewTask] = useState({ goalId: 'GOAL-01', phase: 'General', task: '', assignedTo: '', deadline: '2026-11-25', priority: 'High' });
   const [fundForm, setFundForm] = useState({ source: '', category: 'Student Collection', amount: '', date: new Date().toISOString().split('T')[0], notes: '' });
 
+  // LocalStorage backup
   useEffect(() => {
-    localStorage.setItem('kea_goals_v4', JSON.stringify(goals));
-    localStorage.setItem('kea_tasks_v4', JSON.stringify(tasks));
-    localStorage.setItem('kea_logs_v4', JSON.stringify(dailyLogs));
-    localStorage.setItem('kea_funds_v4', JSON.stringify(funds));
-    localStorage.setItem('kea_remarks_v1', JSON.stringify(remarksByTask));
+    try {
+      localStorage.setItem('kea_goals_v4', JSON.stringify(goals));
+      localStorage.setItem('kea_tasks_v4', JSON.stringify(tasks));
+      localStorage.setItem('kea_logs_v4', JSON.stringify(dailyLogs));
+      localStorage.setItem('kea_funds_v4', JSON.stringify(funds));
+      localStorage.setItem('kea_remarks_v1', JSON.stringify(remarksByTask));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [goals, tasks, dailyLogs, funds, remarksByTask]);
+
+  // Initial load from Supabase
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadFromCloud() {
+      if (!supabase) {
+        setSyncStatus('local');
+        hasLoadedCloudRef.current = true;
+        return;
+      }
+
+      setSyncStatus('loading');
+      try {
+        const { data, error } = await supabase
+          .from('dashboard_data')
+          .select('content')
+          .eq('id', CLOUD_DOC_ID)
+          .maybeSingle();
+
+        if (error) throw error;
+
+        if (!cancelled && data?.content && typeof data.content === 'object') {
+          const c = data.content;
+          if (Array.isArray(c.goals) && c.goals.length) setGoals(c.goals);
+          if (Array.isArray(c.tasks) && c.tasks.length) setTasks(c.tasks);
+          if (Array.isArray(c.dailyLogs)) setDailyLogs(c.dailyLogs);
+          if (Array.isArray(c.funds)) setFunds(c.funds);
+          if (c.remarksByTask && typeof c.remarksByTask === 'object') setRemarksByTask(c.remarksByTask);
+          setSyncStatus('synced');
+        } else if (!cancelled) {
+          // Seed cloud row once from current state if empty
+          const payload = { goals, tasks, dailyLogs, funds, remarksByTask };
+          const { error: upsertErr } = await supabase
+            .from('dashboard_data')
+            .upsert({ id: CLOUD_DOC_ID, content: payload, updated_at: new Date().toISOString() });
+          setSyncStatus(upsertErr ? 'error' : 'synced');
+        }
+      } catch {
+        if (!cancelled) setSyncStatus('error');
+      } finally {
+        if (!cancelled) hasLoadedCloudRef.current = true;
+      }
+    }
+
+    loadFromCloud();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Debounced auto-save to Supabase whenever state changes
+  useEffect(() => {
+    if (!supabase || !hasLoadedCloudRef.current) return;
+
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    setSyncStatus('saving');
+
+    saveTimerRef.current = setTimeout(async () => {
+      try {
+        const payload = { goals, tasks, dailyLogs, funds, remarksByTask };
+        const { error } = await supabase
+          .from('dashboard_data')
+          .upsert({ id: CLOUD_DOC_ID, content: payload, updated_at: new Date().toISOString() });
+        setSyncStatus(error ? 'error' : 'synced');
+      } catch {
+        setSyncStatus('error');
+      }
+    }, 600);
+
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, [goals, tasks, dailyLogs, funds, remarksByTask]);
 
   // Calculations
@@ -230,6 +326,14 @@ export default function App() {
   const opGoalTasks = useMemo(() => tasks.filter(t => t.goalId === opGoalId), [tasks, opGoalId]);
   const activeOpTask = useMemo(() => tasks.find(t => t.id === opTaskId) || opGoalTasks[0], [tasks, opTaskId, opGoalTasks]);
 
+  const badgeConfig = {
+    synced: { bg: '#064e3b', color: '#6ee7b7', border: '#059669', text: '● Cloud Synced (Supabase)' },
+    saving: { bg: '#1e3a8a', color: '#93c5fd', border: '#2563eb', text: '● Saving to Cloud...' },
+    loading: { bg: '#1e293b', color: '#cbd5e1', border: '#475569', text: '● Loading Cloud...' },
+    error: { bg: '#7f1d1d', color: '#fca5a5', border: '#dc2626', text: '● Cloud Error (Local Backup)' },
+    local: { bg: '#78350f', color: '#fcd34d', border: '#b45309', text: '● Local Storage Mode' }
+  }[syncStatus];
+
   return (
     <div style={{ fontFamily: "'Segoe UI', Roboto, Helvetica, Arial, sans-serif", backgroundColor: '#f1f5f9', minHeight: '100vh', color: '#0f172a' }}>
 
@@ -238,9 +342,11 @@ export default function App() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <div style={{ backgroundColor: '#4f46e5', padding: '8px 10px', borderRadius: '10px', fontWeight: 'bold', fontSize: '16px' }}>📋</div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <h1 style={{ margin: 0, fontSize: '17px', fontWeight: '700' }}>Advanced Goal & Task System</h1>
-              <span style={{ backgroundColor: '#78350f', color: '#fcd34d', border: '1px solid #b45309', fontSize: '10px', padding: '2px 8px', borderRadius: '12px', fontWeight: 'bold' }}>● Local Storage Mode</span>
+              <span style={{ backgroundColor: badgeConfig.bg, color: badgeConfig.color, border: `1px solid ${badgeConfig.border}`, fontSize: '10px', padding: '2px 8px', borderRadius: '12px', fontWeight: 'bold' }}>
+                {badgeConfig.text}
+              </span>
             </div>
             <p style={{ margin: '2px 0 0 0', fontSize: '11px', color: '#94a3b8' }}>Multi-Goal Expense, Revenue & Daily Operational System</p>
           </div>
