@@ -84,6 +84,7 @@ export default function App() {
   const [filterGoal, setFilterGoal] = useState('All');
   const [filterPriority, setFilterPriority] = useState('All');
   const [filterStatus, setFilterStatus] = useState('All');
+  const [expenseFilterGoal, setExpenseFilterGoal] = useState('All');
 
   // 7-Day Operations Selection
   const [opGoalId, setOpGoalId] = useState('GOAL-07');
@@ -140,7 +141,6 @@ export default function App() {
           if (c.remarksByTask && typeof c.remarksByTask === 'object') setRemarksByTask(c.remarksByTask);
           setSyncStatus('synced');
         } else if (!cancelled) {
-          // Seed cloud row once from current state if empty
           const payload = { goals, tasks, dailyLogs, funds, remarksByTask };
           const { error: upsertErr } = await supabase
             .from('dashboard_data')
@@ -207,6 +207,7 @@ export default function App() {
   const completedCount = useMemo(() => tasks.filter(t => t.status === 'Completed').length, [tasks]);
   const inProgressCount = useMemo(() => tasks.filter(t => t.status === 'In Progress').length, [tasks]);
 
+  // Filtered tasks for Task Tracker
   const filteredTasks = useMemo(() => {
     return tasks.filter(t => {
       if (filterGoal !== 'All' && t.goalId !== filterGoal) return false;
@@ -215,6 +216,54 @@ export default function App() {
       return true;
     });
   }, [tasks, filterGoal, filterPriority, filterStatus]);
+
+  // Detailed Expense Entries (ONLY entries where total cost > 0) for expense's Area
+  const expenseEntries = useMemo(() => {
+    return dailyLogs
+      .map((log, idx) => {
+        const transport = Number(log.transport || 0);
+        const food = Number(log.food || 0);
+        const misc = Number(log.misc || 0);
+        const total = transport + food + misc;
+        if (total <= 0) return null;
+
+        const task = tasks.find(t => t.id === log.taskId);
+        const goal = goals.find(g => g.id === task?.goalId);
+
+        if (expenseFilterGoal !== 'All' && task?.goalId !== expenseFilterGoal) return null;
+
+        return {
+          key: `${log.taskId}-${log.day}-${idx}`,
+          date: log.date || '-',
+          day: log.day,
+          goalId: task?.goalId || '-',
+          goalTitle: goal?.title || 'General',
+          taskId: log.taskId,
+          taskTitle: task?.task || 'Unknown Task',
+          owner: task?.assignedTo || '-',
+          notes: log.notes || '-',
+          transport,
+          food,
+          misc,
+          total
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [dailyLogs, tasks, goals, expenseFilterGoal]);
+
+  const expenseAreaTotals = useMemo(() => {
+    return expenseEntries.reduce(
+      (acc, item) => {
+        acc.transport += item.transport;
+        acc.food += item.food;
+        acc.misc += item.misc;
+        acc.total += item.total;
+        return acc;
+      },
+      { transport: 0, food: 0, misc: 0, total: 0 }
+    );
+  }, [expenseEntries]);
 
   // Day-wise columns (Day 1 to Day 7) + Total Cost + Remarks
   const handleExportFilteredTasks = () => {
@@ -337,8 +386,20 @@ export default function App() {
   return (
     <div style={{ fontFamily: "'Segoe UI', Roboto, Helvetica, Arial, sans-serif", backgroundColor: '#f1f5f9', minHeight: '100vh', color: '#0f172a' }}>
 
+      {/* Print CSS for clean PDF output */}
+      <style>{`
+        @media print {
+          .no-print { display: none !important; }
+          .print-only { display: block !important; }
+          body, html { background: white !important; }
+          main { max-width: 100% !important; margin: 0 !important; padding: 0 !important; }
+          table { font-size: 11px !important; }
+        }
+        .print-only { display: none; }
+      `}</style>
+
       {/* Dark Navy Top Header */}
-      <header style={{ backgroundColor: '#0f172a', color: 'white', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+      <header className="no-print" style={{ backgroundColor: '#0f172a', color: 'white', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <div style={{ backgroundColor: '#4f46e5', padding: '8px 10px', borderRadius: '10px', fontWeight: 'bold', fontSize: '16px' }}>📋</div>
           <div>
@@ -359,13 +420,13 @@ export default function App() {
       </header>
 
       {/* Automated Red Alert Banner */}
-      <div style={{ backgroundColor: '#e11d48', color: 'white', padding: '8px 24px', fontSize: '12px', fontWeight: '600', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="no-print" style={{ backgroundColor: '#e11d48', color: 'white', padding: '8px 24px', fontSize: '12px', fontWeight: '600', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <span>⚠️ AUTOMATED ALERT: {overdueCount} overdue task(s) requiring immediate attention!</span>
         <span onClick={() => { setFilterStatus('All'); setActiveTab('tasks'); }} style={{ cursor: 'pointer', textDecoration: 'underline' }}>Filter Delayed Tasks →</span>
       </div>
 
       {/* Navigation Bar & Action Buttons */}
-      <div style={{ backgroundColor: 'white', borderBottom: '1px solid #e2e8f0', padding: '10px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+      <div className="no-print" style={{ backgroundColor: 'white', borderBottom: '1px solid #e2e8f0', padding: '10px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           {[
             { id: 'dashboard', label: '📊 Executive Dashboard' },
@@ -394,7 +455,7 @@ export default function App() {
           ))}
         </div>
 
-        {/* Action Buttons */}
+        {/* Action Buttons + NEW expense's Area button */}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button onClick={openAddFundModal} style={{ backgroundColor: '#059669', color: 'white', border: 'none', padding: '7px 13px', borderRadius: '8px', fontWeight: '700', cursor: 'pointer', fontSize: '12px' }}>
             + Add Money / Sale
@@ -404,6 +465,21 @@ export default function App() {
           </button>
           <button onClick={() => setModalType('task')} style={{ backgroundColor: '#4f46e5', color: 'white', border: 'none', padding: '7px 13px', borderRadius: '8px', fontWeight: '700', cursor: 'pointer', fontSize: '12px' }}>
             + New Task
+          </button>
+          <button
+            onClick={() => setActiveTab('expenses')}
+            style={{
+              backgroundColor: activeTab === 'expenses' ? '#be123c' : '#e11d48',
+              color: 'white',
+              border: activeTab === 'expenses' ? '2px solid #881337' : 'none',
+              padding: '7px 14px',
+              borderRadius: '8px',
+              fontWeight: '800',
+              cursor: 'pointer',
+              fontSize: '12px'
+            }}
+          >
+            💸 expense's Area
           </button>
         </div>
       </div>
@@ -426,10 +502,14 @@ export default function App() {
                 <h3 style={{ margin: '6px 0 4px 0', fontSize: '24px', fontWeight: '900', color: '#0f172a' }}>{tasks.length}</h3>
                 <p style={{ margin: 0, fontSize: '11px', color: '#059669', fontWeight: '600' }}>{completedCount} Done / {inProgressCount} In Progress</p>
               </div>
-              <div onClick={() => setActiveTab('operations')} title="Click to log daily expenses" style={{ cursor: 'pointer', backgroundColor: 'white', padding: '18px', borderRadius: '12px', border: '1.5px solid #a7f3d0' }}>
-                <p style={{ margin: 0, fontSize: '10px', fontWeight: '700', color: '#64748b' }}>TOTAL SYSTEM EXPENSES ✎</p>
+              <div
+                onClick={() => setActiveTab('expenses')}
+                title="Click to open expense's Area & print PDF"
+                style={{ cursor: 'pointer', backgroundColor: 'white', padding: '18px', borderRadius: '12px', border: '1.5px solid #a7f3d0' }}
+              >
+                <p style={{ margin: 0, fontSize: '10px', fontWeight: '700', color: '#64748b' }}>TOTAL SYSTEM EXPENSES ↗</p>
                 <h3 style={{ margin: '6px 0 4px 0', fontSize: '24px', fontWeight: '900', color: '#059669' }}>৳{totalSystemExpenses.toLocaleString()}</h3>
-                <p style={{ margin: 0, fontSize: '11px', color: '#64748b' }}>Click to edit daily logs</p>
+                <p style={{ margin: 0, fontSize: '11px', color: '#e11d48', fontWeight: '600' }}>Click to view expense's Area & PDF</p>
               </div>
               <div onClick={() => setActiveTab('funds')} title="Click to edit or manage funds" style={{ cursor: 'pointer', backgroundColor: 'white', padding: '18px', borderRadius: '12px', border: '1.5px solid #bfdbfe' }}>
                 <p style={{ margin: 0, fontSize: '10px', fontWeight: '700', color: '#64748b' }}>TOTAL FUNDS RECEIVED ✎</p>
@@ -482,6 +562,139 @@ export default function App() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {/* NEW TAB: EXPENSE'S AREA (ONLY ACTUAL EXPENSES + PDF PRINT) */}
+        {activeTab === 'expenses' && (
+          <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+            {/* Print-only Header */}
+            <div className="print-only" style={{ textAlign: 'center', marginBottom: '20px', borderBottom: '2px solid #0f172a', paddingBottom: '12px' }}>
+              <h1 style={{ margin: 0, fontSize: '20px', color: '#0f172a' }}>KeaKids — Official System Expense Report</h1>
+              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#475569' }}>
+                Generated on: {new Date().toLocaleString()} | Filter: {expenseFilterGoal === 'All' ? 'All Primary Goals' : expenseFilterGoal}
+              </p>
+            </div>
+
+            {/* Screen Controls */}
+            <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '900', color: '#0f172a' }}>💸 expense's Area — Real-Time Expense Ledger</h2>
+                <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#64748b' }}>
+                  Showing only logged expenses (&gt; ৳0). Synced live via Supabase for all directors.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  value={expenseFilterGoal}
+                  onChange={e => setExpenseFilterGoal(e.target.value)}
+                  style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px', fontWeight: '600' }}
+                >
+                  <option value="All">All Primary Goals ({goals.length})</option>
+                  {goals.map(g => (
+                    <option key={g.id} value={g.id}>{g.id}: {g.title}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  style={{
+                    backgroundColor: '#0f172a',
+                    color: 'white',
+                    border: 'none',
+                    padding: '9px 16px',
+                    borderRadius: '8px',
+                    fontWeight: '700',
+                    cursor: 'pointer',
+                    fontSize: '12px'
+                  }}
+                >
+                  🖨️ Print / Save PDF
+                </button>
+              </div>
+            </div>
+
+            {/* Expense Summary Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+              <div style={{ backgroundColor: '#f8fafc', padding: '14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b' }}>EXPENSE ENTRIES</span>
+                <h3 style={{ margin: '4px 0 0 0', fontSize: '20px', fontWeight: '900' }}>{expenseEntries.length}</h3>
+              </div>
+              <div style={{ backgroundColor: '#f8fafc', padding: '14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b' }}>TOTAL TRANSPORT</span>
+                <h3 style={{ margin: '4px 0 0 0', fontSize: '20px', fontWeight: '900', color: '#0284c7' }}>৳{expenseAreaTotals.transport.toLocaleString()}</h3>
+              </div>
+              <div style={{ backgroundColor: '#f8fafc', padding: '14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b' }}>TOTAL FOOD</span>
+                <h3 style={{ margin: '4px 0 0 0', fontSize: '20px', fontWeight: '900', color: '#d97706' }}>৳{expenseAreaTotals.food.toLocaleString()}</h3>
+              </div>
+              <div style={{ backgroundColor: '#f8fafc', padding: '14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b' }}>OTHER / PRINT / MISC</span>
+                <h3 style={{ margin: '4px 0 0 0', fontSize: '20px', fontWeight: '900', color: '#7c3aed' }}>৳{expenseAreaTotals.misc.toLocaleString()}</h3>
+              </div>
+              <div style={{ backgroundColor: '#ecfdf5', padding: '14px', borderRadius: '10px', border: '1.5px solid #a7f3d0' }}>
+                <span style={{ fontSize: '10px', fontWeight: '800', color: '#065f46' }}>GRAND TOTAL EXPENSES</span>
+                <h3 style={{ margin: '4px 0 0 0', fontSize: '22px', fontWeight: '900', color: '#059669' }}>৳{expenseAreaTotals.total.toLocaleString()}</h3>
+              </div>
+            </div>
+
+            {/* Expense Table */}
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px' }}>
+                <thead style={{ backgroundColor: '#0f172a', color: 'white', fontSize: '11px' }}>
+                  <tr>
+                    <th style={{ padding: '10px 12px' }}>DATE</th>
+                    <th style={{ padding: '10px 12px' }}>GOAL ID</th>
+                    <th style={{ padding: '10px 12px' }}>TASK</th>
+                    <th style={{ padding: '10px 12px' }}>DAY</th>
+                    <th style={{ padding: '10px 12px' }}>OWNER</th>
+                    <th style={{ padding: '10px 12px' }}>EXPENSE DETAILS / NOTES</th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>TRANSPORT</th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>FOOD</th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>OTHER/PRINT</th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>TOTAL (৳)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {expenseEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan="10" style={{ padding: '24px', textAlign: 'center', color: '#94a3b8' }}>
+                        No expenses found for this selection.
+                      </td>
+                    </tr>
+                  ) : (
+                    expenseEntries.map(item => (
+                      <tr key={item.key} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '10px 12px', whiteSpace: 'nowrap' }}>{item.date}</td>
+                        <td style={{ padding: '10px 12px', fontWeight: '700', color: '#4f46e5' }}>{item.goalId}</td>
+                        <td style={{ padding: '10px 12px' }}>
+                          <div style={{ fontWeight: '700', color: '#0f172a' }}>{item.taskId}</div>
+                          <div style={{ fontSize: '11px', color: '#64748b' }}>{item.taskTitle}</div>
+                        </td>
+                        <td style={{ padding: '10px 12px' }}>Day {item.day}</td>
+                        <td style={{ padding: '10px 12px' }}>{item.owner}</td>
+                        <td style={{ padding: '10px 12px', color: '#334155' }}>{item.notes}</td>
+                        <td style={{ padding: '10px 12px', textAlign: 'right' }}>৳{item.transport.toLocaleString()}</td>
+                        <td style={{ padding: '10px 12px', textAlign: 'right' }}>৳{item.food.toLocaleString()}</td>
+                        <td style={{ padding: '10px 12px', textAlign: 'right' }}>৳{item.misc.toLocaleString()}</td>
+                        <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: '800', color: '#059669' }}>৳{item.total.toLocaleString()}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {expenseEntries.length > 0 && (
+                  <tfoot style={{ backgroundColor: '#f1f5f9', fontWeight: '900', borderTop: '2px solid #0f172a' }}>
+                    <tr>
+                      <td colSpan="6" style={{ padding: '12px', textAlign: 'right' }}>GRAND TOTAL:</td>
+                      <td style={{ padding: '12px', textAlign: 'right' }}>৳{expenseAreaTotals.transport.toLocaleString()}</td>
+                      <td style={{ padding: '12px', textAlign: 'right' }}>৳{expenseAreaTotals.food.toLocaleString()}</td>
+                      <td style={{ padding: '12px', textAlign: 'right' }}>৳{expenseAreaTotals.misc.toLocaleString()}</td>
+                      <td style={{ padding: '12px', textAlign: 'right', color: '#059669', fontSize: '14px' }}>৳{expenseAreaTotals.total.toLocaleString()}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
             </div>
           </div>
         )}
@@ -732,7 +945,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: STUDENT & MANAGEMENT FUNDS WITH EDIT & DELETE */}
+        {/* TAB 5: STUDENT & MANAGEMENT FUNDS */}
         {activeTab === 'funds' && (
           <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
@@ -794,8 +1007,9 @@ export default function App() {
           <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
             <h2 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: '800' }}>Operating Rules & Formula Guide (SOP)</h2>
             <ul style={{ fontSize: '13px', color: '#334155', lineHeight: '1.8', paddingLeft: '20px' }}>
-              <li><strong>Total Funds Received:</strong> Automatically sums all entries under <em>Student Collection</em> and <em>Management Fund</em>. You can edit or delete any entry in the <strong>Student & Management Funds</strong> tab.</li>
+              <li><strong>Total Funds Received:</strong> Automatically sums all entries under <em>Student Collection</em> and <em>Management Fund</em>.</li>
               <li><strong>Total System Expenses:</strong> Automatically sums all daily expenses entered in the <strong>7-Day Daily Operations & Cards</strong> tab.</li>
+              <li><strong>expense's Area & PDF:</strong> Shows only actual expenses (&gt; ৳0). Click <strong>Print / Save PDF</strong> to export or print an official expense statement.</li>
               <li><strong>Net Cash Balance:</strong> Calculated as <code>Total Funds Received - Total System Expenses</code>.</li>
             </ul>
           </div>
@@ -804,7 +1018,7 @@ export default function App() {
 
       {/* MODALS */}
       {modalType && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 100 }}>
+        <div className="no-print" style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 100 }}>
           <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '14px', width: '420px', maxWidth: '92%' }}>
             {modalType === 'goal' && (
               <form onSubmit={handleAddGoal}>
